@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>달려라, 김배코!</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <link rel="manifest" href="manifest.json" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      touch-action: manipulation;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    canvas {
+      background: #87ceeb;
+      display: block;
+    }
+    /* 모바일에서 터치 선택 방지 */
+    canvas, body {
+      -webkit-user-select: none;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+
+<canvas id="game" width="720" height="1280"></canvas>
+
+<script>
+/* ========= 기본 설정 ========= */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width;
+const H = canvas.height;
+
+const GROUND_Y = 980;           // 땅 높이(캐릭터 발이 닿는 위치)
+const GRAVITY = 1.4;
+const JUMP_POWER = -28;
+
+let gameState = "loading";      // loading, title, countdown, playing, gameover
+let countdown = 3;
+let countdownTimer = 0;
+
+let score = 0;
+let bestScore = Number(localStorage.getItem("baeko_best_score") || 0);
+
+/* ========= 이미지 로드 ========= */
+function loadImage(src) {
+  return new Promise(res => {
+    const img = new Image();
+    img.src = src;
+    img.onload = () => res(img);
+  });
+}
+
+let dogImg, bgImg, obsImg, titleImg;
+
+Promise.all([
+  loadImage("dog_sprite.png"),
+  loadImage("bg_parallax.png"),
+  loadImage("obstacles.png"),
+  loadImage("title.png")
+]).then(([dog, bg, obs, title]) => {
+  dogImg = dog;
+  bgImg = bg;
+  obsImg = obs;
+  titleImg = title;
+  initGame();
+});
+
+/* ========= 캐릭터 ========= */
+// 스프라이트 시트 정보 (필요하면 여기 숫자만 조정)
+const DOG_FRAMES = 11;         // 총 프레임 수
+const DOG_ROWS = 3;            // 시트의 행 수 (예: 3줄 x 4칸 정도)
+const DOG_COLS = 4;            // 시트의 열 수
+const DOG_FRAME_W = () => dogImg.width / DOG_COLS;
+const DOG_FRAME_H = () => dogImg.height / DOG_ROWS;
+
+const dog = {
+  x: 160,
+  y: GROUND_Y - 220,
+  w: 220,
+  h: 220,
+  vy: 0,
+  frameIndex: 0,
+  frameTimer: 0,
+  onGround: true
+};
+
+/* ========= 패럴랙스 배경 ========= */
+// bg_parallax.png 는 세 줄(하늘 / 중경 / 앞경)로 가정
+const bgLayers = [];
+function setupParallax() {
+  const layerHeight = bgImg.height / 3;
+  for (let i = 0; i < 3; i++) {
+    bgLayers.push({
+      sy: i * layerHeight,
+      sh: layerHeight,
+      x1: 0,
+      x2: bgImg.width,
+      speed: (i + 1) * 1.5 // 앞쪽일수록 빠르게
+    });
+  }
+}
+
+/* ========= 장애물 ========= */
+// obstacles.png 는 가로로 3개(공, 뼈다귀, 오리 인형)
+const obstacles = [];
+const OBSTACLE_TYPES = 3;
+
+function spawnObstacle() {
+  const type = Math.floor(Math.random() * OBSTACLE_TYPES);
+  const size = 140;
+  const y = GROUND_Y - size + 10;
+  const speed = 10 + Math.random() * 4; // 속도 랜덤
+
+  obstacles.push({
+    x: W + size,
+    y,
+    w: size,
+    h: size,
+    type,
+    speed
+  });
+}
+
+/* ========= 유틸 ========= */
+function rectsCollide(a, b) {
+  return !(
+    a.x + a.w < b.x ||
+    a.x > b.x + b.w ||
+    a.y + a.h < b.y ||
+    a.y > b.y + b.h
+  );
+}
+
+let frame = 0;
+let spawnDelay = 0;
+
+/* ========= 게임 초기화 ========= */
+function resetGame() {
+  score = 0;
+  dog.x = 160;
+  dog.y = GROUND_Y - dog.h;
+  dog.vy = 0;
+  dog.onGround = true;
+  dog.frameIndex = 0;
+  obstacles.length = 0;
+  spawnDelay = 0;
+}
+
+function initGame() {
+  setupParallax();
+  gameState = "title";
+  loop();
+}
+
+/* ========= 입력 처리 ========= */
+function handleJump() {
+  if (gameState === "playing" || gameState === "countdown") {
+    if (dog.onGround) {
+      dog.vy = JUMP_POWER;
+      dog.onGround = false;
+    }
+  }
+}
+
+function handleTap(x, y) {
+  if (gameState === "title") {
+    // 대충 START 버튼 영역 (title.png 하단 중앙 기준)
+    const startW = 380;
+    const startH = 120;
+    const startX = W/2 - startW/2;
+    const startY = H - 360;
+
+    if (x >= startX && x <= startX+startW &&
+        y >= startY && y <= startY+startH) {
+      resetGame();
+      gameState = "countdown";
+      countdown = 3;
+      countdownTimer = 0;
+    }
+  } else if (gameState === "gameover") {
+    const restartW = 380;
+    const restartH = 120;
+    const restartX = W/2 - restartW/2;
+    const restartY = H - 220;
+
+    if (x >= restartX && x <= restartX+restartW &&
+        y >= restartY && y <= restartY+restartH) {
+      resetGame();
+      gameState = "countdown";
+      countdown = 3;
+      countdownTimer = 0;
+    }
+  } else {
+    handleJump();
+  }
+}
+
+canvas.addEventListener("touchstart", e => {
+  const rect = canvas.getBoundingClientRect();
+  const touch = e.touches[0];
+  const x = (touch.clientX - rect.left) * (W / rect.width);
+  const y = (touch.clientY - rect.top) * (H / rect.height);
+  handleTap(x, y);
+});
+
+canvas.addEventListener("mousedown", e => {
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (W / rect.width);
+  const y = (e.clientY - rect.top) * (H / rect.height);
+  handleTap(x, y);
+});
+
+document.addEventListener("keydown", e => {
+  if (e.code === "Space") {
+    if (gameState === "title") {
+      resetGame();
+      gameState = "countdown";
+      countdown = 3;
+      countdownTimer = 0;
+    } else if (gameState === "gameover") {
+      resetGame();
+      gameState = "countdown";
+      countdown = 3;
+      countdownTimer = 0;
+    } else {
+      handleJump();
+    }
+  }
+});
+
+/* ========= 메인 루프 ========= */
+function loop(timestamp) {
+  requestAnimationFrame(loop);
+  frame++;
+
+  // 배경 색 지우기
+  ctx.clearRect(0, 0, W, H);
+
+  /* ----- 공통: 패럴랙스 배경 ----- */
+  if (bgImg) {
+    bgLayers.forEach(layer => {
+      layer.x1 -= layer.speed;
+      layer.x2 -= layer.speed;
+
+      const imgW = bgImg.width;
+      if (layer.x1 + imgW < 0) layer.x1 = layer.x2 + imgW;
+      if (layer.x2 + imgW < 0) layer.x2 = layer.x1 + imgW;
+
+      ctx.drawImage(bgImg, 0, layer.sy, imgW, layer.sh,
+        layer.x1, 0, imgW, H);
+      ctx.drawImage(bgImg, 0, layer.sy, imgW, layer.sh,
+        layer.x2, 0, imgW, H);
+    });
+  }
+
+  /* ----- 상태별 처리 ----- */
+  if (gameState === "title") {
+    drawTitle();
+    return;
+  }
+
+  if (gameState === "countdown") {
+    updateDog();
+    drawDog();
+    drawObstacles(true); // 카운트다운 중에는 장애물 없음
+    handleCountdown();
+    drawHUD();
+    return;
+  }
+
+  if (gameState === "playing") {
+    updateDog();
+    updateObstacles();
+    drawDog();
+    drawObstacles();
+    drawHUD();
+    return;
+  }
+
+  if (gameState === "gameover") {
+    drawDog();
+    drawObstacles();
+    drawHUD(true);
+    drawGameOverOverlay();
+    return;
+  }
+
+}
+
+/* ========= 카운트다운 ========= */
+function handleCountdown() {
+  countdownTimer += 1/60;
+  if (countdownTimer >= 1) {
+    countdown--;
+    countdownTimer = 0;
+    if (countdown <= 0) {
+      gameState = "playing";
+    }
+  }
+
+  ctx.fillStyle = "rgba(0,0,0,0.4)";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "120px Arial Black";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  if (countdown > 0) {
+    ctx.fillText(countdown, W/2, H/2);
+  } else {
+    ctx.fillText("GO!", W/2, H/2);
+  }
+}
+
+/* ========= 캐릭터 업데이트 & 그리기 ========= */
+function updateDog() {
+  // 애니메이션 (달리기/점프 공통)
+  dog.frameTimer++;
+  if (dog.frameTimer >= 4) {
+    dog.frameIndex = (dog.frameIndex + 1) % DOG_FRAMES;
+    dog.frameTimer = 0;
+  }
+
+  // 물리
+  dog.vy += GRAVITY;
+  dog.y += dog.vy;
+
+  if (dog.y + dog.h >= GROUND_Y) {
+    dog.y = GROUND_Y - dog.h;
+    dog.vy = 0;
+    dog.onGround = true;
+  }
+}
+
+function drawDog() {
+  if (!dogImg) return;
+
+  const fw = DOG_FRAME_W();
+  const fh = DOG_FRAME_H();
+  const col = dog.frameIndex % DOG_COLS;
+  const row = Math.floor(dog.frameIndex / DOG_COLS);
+
+  ctx.drawImage(
+    dogImg,
+    col * fw, row * fh, fw, fh,
+    dog.x, dog.y, dog.w, dog.h
+  );
+}
+
+/* ========= 장애물 업데이트 & 그리기 ========= */
+function updateObstacles() {
+  spawnDelay--;
+  if (spawnDelay <= 0) {
+    // 2번 옵션: 완전 랜덤 간격
+    spawnObstacle();
+    spawnDelay = 60 + Math.random() * 80; // 1~2.5초 사이
+  }
+
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const o = obstacles[i];
+    o.x -= o.speed;
+
+    if (o.x + o.w < 0) {
+      obstacles.splice(i, 1);
+      score++;
+      if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem("baeko_best_score", bestScore);
+      }
+      continue;
+    }
+
+    // 충돌 체크
+    const dogHitbox = {
+      x: dog.x + dog.w*0.2,
+      y: dog.y + dog.h*0.1,
+      w: dog.w*0.6,
+      h: dog.h*0.8
+    };
+    const obsHitbox = {
+      x: o.x + o.w*0.1,
+      y: o.y + o.h*0.1,
+      w: o.w*0.8,
+      h: o.h*0.8
+    };
+
+    if (rectsCollide(dogHitbox, obsHitbox) && gameState === "playing") {
+      gameState = "gameover";
+      break;
+    }
+  }
+}
+
+function drawObstacles(ignoreDraw) {
+  if (!obsImg || ignoreDraw) return;
+
+  const sw = obsImg.width / OBSTACLE_TYPES;
+  const sh = obsImg.height;
+
+  obstacles.forEach(o => {
+    ctx.drawImage(
+      obsImg,
+      o.type * sw, 0, sw, sh,
+      o.x, o.y, o.w, o.h
+    );
+  });
+}
+
+/* ========= HUD / 점수 ========= */
+function drawHUD(isGameOver = false) {
+  ctx.fillStyle = "rgba(0,0,0,0.4)";
+  ctx.fillRect(0, 0, W, 120);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "40px Arial Black";
+  ctx.textAlign = "left";
+  ctx.fillText("점수: " + score, 30, 80);
+
+  ctx.textAlign = "right";
+  ctx.fillText("최고: " + bestScore, W - 30, 80);
+
+  if (gameState === "title") return;
+
+  if (!isGameOver && gameState === "playing") {
+    ctx.font = "30px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("탭 / 스페이스바로 점프!", W/2, 120);
+  }
+}
+
+/* ========= 타이틀 & 게임오버 ========= */
+function drawTitle() {
+  if (titleImg) {
+    ctx.drawImage(titleImg, 0, 0, titleImg.width, titleImg.height,
+      0, 0, W, H);
+  }
+
+  ctx.fillStyle = "rgba(0,0,0,0.4)";
+  ctx.fillRect(0, H-180, W, 180);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "32px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText("화면을 터치하거나 스페이스바를 눌러 시작!", W/2, H-120);
+}
+
+function drawGameOverOverlay() {
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.font = "80px Arial Black";
+  ctx.fillText("GAME OVER", W/2, H/2 - 60);
+
+  ctx.font = "40px Arial";
+  ctx.fillText("점수: " + score + "   |   최고: " + bestScore, W/2, H/2 + 10);
+  ctx.fillText("다시 하려면 화면을 눌러줘!", W/2, H/2 + 80);
+}
+
+/* ========= PWA용 서비스워커 등록 ========= */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("service-worker.js").catch(console.error);
+  });
+}
+</script>
+
+</body>
+</html>
